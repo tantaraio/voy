@@ -88,3 +88,71 @@ fn it_returns_the_size_of_index(resource_fixture: Resource) {
     assert_eq!(index.data.len(), 6);
     assert_eq!(engine::size(&index), 6);
 }
+
+#[test]
+fn pad_embedding_copies_pads_and_truncates() {
+    let short = vec![1.0f32, -2.5, 3.25];
+    let padded = engine::engine::pad_embedding(&short);
+    assert_eq!(&padded[..3], &[1.0, -2.5, 3.25]);
+    assert!(padded[3..].iter().all(|&v| v == 0.0));
+
+    let long: Vec<f32> = (0..800).map(|i| i as f32).collect();
+    let truncated = engine::engine::pad_embedding(&long);
+    assert_eq!(truncated[0], 0.0);
+    assert_eq!(truncated[767], 767.0);
+}
+
+#[test]
+fn squared_euclidean_768_matches_reference() {
+    let zeros = [0.0f32; 768];
+    assert_eq!(engine::engine::squared_euclidean_768(&zeros, &zeros), 0.0);
+    assert_eq!(
+        engine::engine::squared_euclidean_768_scalar(&zeros, &zeros),
+        0.0
+    );
+
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next_f32 = || {
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        let u = (seed.wrapping_mul(2685821657736338717u64) >> 40) as f32;
+        (u / 16777216.0) * 2.0 - 1.0
+    };
+
+    for _ in 0..256 {
+        let mut a = [0.0f32; 768];
+        let mut b = [0.0f32; 768];
+        for i in 0..768 {
+            a[i] = next_f32();
+            b[i] = next_f32();
+        }
+        let ref_f64: f64 = a
+            .iter()
+            .zip(b.iter())
+            .map(|(&x, &y)| {
+                let d = (x as f64) - (y as f64);
+                d * d
+            })
+            .sum();
+        let ref_f32 = ref_f64 as f32;
+        let fast = engine::engine::squared_euclidean_768(&a, &b);
+        let scalar = engine::engine::squared_euclidean_768_scalar(&a, &b);
+        let ulp_fast = (fast.to_bits() as i32 - ref_f32.to_bits() as i32).abs();
+        let ulp_scalar = (scalar.to_bits() as i32 - ref_f32.to_bits() as i32).abs();
+        assert!(
+            ulp_fast <= 8,
+            "fast={} ref={} ulp_fast={}",
+            fast,
+            ref_f32,
+            ulp_fast
+        );
+        assert!(
+            ulp_scalar <= 16,
+            "scalar={} ref={} ulp_scalar={}",
+            scalar,
+            ref_f32,
+            ulp_scalar
+        );
+    }
+}
